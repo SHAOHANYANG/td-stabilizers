@@ -1,0 +1,55 @@
+{
+  "experiment": "factorial",
+  "run": "Breakout-MinAtar__loss=mse__norm=layer_norm__target_update_interval=0",
+  "overrides": {
+    "env_name": "Breakout-MinAtar",
+    "loss": "mse",
+    "norm": "layer_norm",
+    "target_update_interval": 0
+  },
+  "config": {
+    "env_name": "Breakout-MinAtar",
+    "total_timesteps": 10000000,
+    "num_envs": 128,
+    "num_steps": 32,
+    "num_epochs": 2,
+    "num_minibatches": 32,
+    "lr": 0.0005,
+    "lr_linear_decay": true,
+    "max_grad_norm": 10.0,
+    "gamma": 0.99,
+    "lam": 0.65,
+    "eps_start": 1.0,
+    "eps_finish": 0.05,
+    "eps_decay": 0.1,
+    "norm": "layer_norm",
+    "hidden_dim": 128,
+    "loss": "mse",
+    "num_bins": 51,
+    "v_min": -2.0,
+    "v_max": 30.0,
+    "sigma_ratio": 0.75,
+    "target_update_interval": 0,
+    "num_evals": 20,
+    "logs_per_eval": 10,
+    "eval_num_envs": 128
+  },
+  "seeds": [
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109
+  ],
+  "lrs": [
+    0.0005
+  ],
+  "num_parameters": 132467,
+  "wall_clock_seconds": 267.0,
+  "env_steps": 9830400
+}

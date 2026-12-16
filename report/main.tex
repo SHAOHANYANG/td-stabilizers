@@ -1,0 +1,226 @@
+\documentclass[10pt]{article}
+\usepackage[margin=0.95in]{geometry}
+\usepackage{times}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{microtype}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,allcolors=blue]{hyperref}
+
+\graphicspath{{../figures/}}
+\setlength{\parskip}{2pt}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\floatsep}{6pt plus 2pt minus 2pt}
+\renewcommand{\bibfont}{\small}
+\setlength{\bibsep}{1pt}
+
+\title{\vspace{-1.6em}Are LayerNorm, Target Networks and Classification Losses\\Redundant Stabilisers of Temporal-Difference Learning?\vspace{-0.4em}}
+\author{Member One \quad Member Two \quad Member Three\\[2pt]
+{\small Deep Learning, Fall 2026 --- Project 3 \qquad Code: \url{https://github.com/USERNAME/td-stabilizers}}}
+\date{}
+
+\begin{document}
+\maketitle
+\vspace{-2.2em}
+
+\begin{abstract}
+\noindent Three ingredients are credited with making deep temporal-difference (TD) learning stable: target networks, network normalisation, and replacing the squared TD error by a cross-entropy over a discretised return. Each has been studied largely on its own. We reproduce PQN, a recent Q-learning method that removes the target network by relying on LayerNorm, and extend it into a full factorial study of 3 value losses (MSE, Two-Hot, HL-Gauss) $\times$ 2 normalisation settings $\times$ 2 target-network settings on four MinAtar games (48 configurations, 10 seeds each), complemented by Baird's counterexample, a learning-rate sweep and an HL-Gauss design ablation. We find that (i) on Baird's counterexample cross-entropy losses never diverge, for linear and non-linear models alike, but converge slowly and to a biased solution, whereas LayerNorm with MSE converges exactly; (ii) at the tuned learning rate the three stabilisers are almost fully redundant on MinAtar: removing all of them costs nothing in aggregate; (iii) the redundancy breaks at a $16\times$ larger learning rate, where LayerNorm is the strongest stabiliser and HL-Gauss a partial substitute for it; and (iv) Two-Hot is consistently \emph{worse} than MSE, and HL-Gauss degrades towards Two-Hot as its smoothing width shrinks, so the benefit attributed to ``classification'' comes from target smoothing rather than from the cross-entropy loss itself.
+\end{abstract}
+
+\section{Introduction}
+Q-learning with function approximation combines bootstrapping, off-policy data and function approximation, the ``deadly triad'' under which TD updates can diverge \citep{sutton2018reinforcement,vanhasselt2018deadly}. DQN \citep{mnih2015human} controlled this with a replay buffer and a slowly updated target network, and both have been standard since. Two recent lines of work propose replacements. PQN \citep{gallici2025pqn} proves that LayerNorm \citep{ba2016layer} bounds the off-policy and non-linear terms that cause divergence, and shows that a DQN without replay buffer or target network is competitive when it is normalised and trained on vectorised environments. Separately, \citet{farebrother2024stop} show that training value functions by classification---projecting scalar targets onto a categorical distribution and minimising cross-entropy---scales better than regression, and conjecture that part of the benefit is robustness to non-stationary, noisy targets.
+
+These results raise a simple question that, to our knowledge, has not been tested directly: \textbf{are LayerNorm, target networks and classification losses redundant, in the sense that any one of them is sufficient, or do they address different failure modes and therefore combine?} The answer matters practically (each adds parameters, memory or hyperparameters) and conceptually (it constrains explanations of \emph{why} classification helps). Prior work that combines the ingredients keeps at least one of them fixed; for example, \citet{palenicek2026batchnorm} evaluate PQN with HL-Gauss on Atari but always with normalisation and without a target network.
+
+\textbf{Contributions.} (1) We re-implement PQN in a single JAX module and reproduce its MinAtar results. (2) We extend it with Two-Hot and HL-Gauss heads and an optional target network, and run the complete $3\times2\times2$ factorial on four games with 10 seeds. (3) We test the classification losses on Baird's counterexample, including a bounded-regression control that separates ``bounded outputs'' from ``cross-entropy''. (4) We run two further controlled investigations---learning-rate sensitivity and HL-Gauss design choices---and track value bias, feature rank, dormant units and gradient norms. We also report where classification fails.
+
+\section{Related work}
+\textbf{Stabilising TD without target networks.} Baird's counterexample \citep{baird1995residual} is the classical demonstration that semi-gradient TD can diverge with linear function approximation. \citet{vanhasselt2018deadly} study the triad empirically in DQN. PQN \citep{gallici2025pqn} gives a convergence analysis for TD with LayerNorm and $\ell_2$ regularisation and removes the target network; CrossQ \citep{bhatt2024crossq} does the same for actor-critic methods with BatchNorm.
+
+\textbf{Classification losses for value learning.} Categorical value representations originate in distributional RL \citep{bellemare2017distributional}; Two-Hot encodings of scalar targets are used in MuZero \citep{schrittwieser2020mastering}; HL-Gauss was introduced for regression by \citet{imani2018improving} and shown by \citet{farebrother2024stop} to outperform MSE and Two-Hot across Atari, robotics and other domains. \citet{palenicek2026batchnorm} report gains from HL-Gauss in PQN on Atari-26.
+
+\textbf{Evaluation and diagnostics.} We follow \citet{agarwal2021precipice} for aggregate statistics, and use the effective feature rank of \citet{kumar2021implicit} and the dormant-neuron fraction of \citet{sokar2023dormant} as representation diagnostics.
+
+\section{Method}
+\textbf{Baseline (PQN).} The agent collects $T{=}32$ steps from $128$ parallel environments with an $\varepsilon$-greedy policy, computes Peng's Q($\lambda$) targets \citep{peng1996incremental} with $\lambda{=}0.65$, and runs 2 epochs of 32 minibatches with RAdam \citep{liu2020radam}. There is no replay buffer. The network is Conv(16, $3{\times}3$)--Dense(128)--Dense($|\mathcal{A}|$) with LayerNorm before each ReLU. All hyperparameters are those of the official MinAtar configuration (learning rate $5{\times}10^{-4}$ with linear decay, $\gamma{=}0.99$, gradient-norm clip 10, $\varepsilon$ annealed $1\!\to\!0.05$ over the first 10\% of training, $10^7$ environment steps).
+
+\textbf{Extension 1: classification heads.} For the categorical variants the last layer outputs $m{=}51$ logits per action over a fixed support $[v_{\min},v_{\max}]$, and $Q(s,a)=\sum_i p_i(s,a)\,z_i$ with $z_i$ the bin centres. The scalar Q($\lambda$) target $y$ is computed exactly as in the baseline from these expected values and is then projected: \emph{Two-Hot} places mass on the two neighbouring bin centres so that the mean equals $y$; \emph{HL-Gauss} integrates $\mathcal{N}(y,\sigma^2)$ over each bin, with $\sigma$ equal to $0.75$ bin widths \citep{farebrother2024stop}. The loss is the cross-entropy to the projected target. The bootstrap is therefore identical across losses; only the last layer and the loss differ. We use one support for all games, $[-2,30]$, chosen from the largest target observed in a 3-seed pilot of the baseline (17.5) with about $1.7\times$ headroom.
+
+\textbf{Extension 2: target network.} With the target network enabled, bootstrap values are computed from a copy of the parameters that is hard-updated every $K{=}10$ updates ($\approx$640 gradient steps). $K{=}0$ recovers PQN.
+
+\textbf{Normalisation.} ``No norm'' removes both LayerNorm layers and changes nothing else.
+
+\textbf{Deviations from the official code.} We do not divide observations by 255: MinAtar observations are already binary, and the scaling (inherited from Atari) makes inputs tiny, which penalises exactly the unnormalised variants we want to compare fairly. The categorical head adds 15--24\% parameters (e.g.\ 132k $\to$ 152k on Breakout); we did not compensate for this.
+
+\textbf{Baird's counterexample.} We use the 7-state star problem with the standard over-parameterised features, zero reward, $\gamma{=}0.99$, and expected synchronous semi-gradient TD(0) under the target policy with uniform state weighting, optimised by plain SGD. True values are zero. Models are linear, a one-hidden-layer MLP (16 units), and the same MLP with LayerNorm, as in \citet{gallici2025pqn}. All models are initialised to predict $\approx$15 and categorical supports are $[-10,40]$. Besides MSE, Two-Hot and HL-Gauss we include a \emph{bounded-regression} control: a scalar output squashed by $\tanh$ into the same $[-10,40]$ and trained with squared error. It shares the boundedness of categorical heads but not the cross-entropy.
+
+\textbf{Experiments and protocol.} Environments are the gymnax \citep{lange2022gymnax} implementations of MinAtar \citep{young2019minatar}: Asterix, Breakout, Freeway and SpaceInvaders. Every 5\% of training the greedy policy is evaluated on 128 fresh episodes with independent randomness; the score of a run is the mean of its last two evaluations. RL has no dataset split, so we separate seeds by purpose instead: the support was chosen on seeds 0--2, the learning-rate sweep uses seeds 0--4, the design ablation seeds 200--204, and the main comparison uses the disjoint seeds 100--109, at the unchanged learning rate of the baseline. For aggregation, each score is divided by the mean score of the baseline (MSE, LayerNorm, no target network) on the same game; we report the interquartile mean (IQM) over games$\times$seeds with 95\% stratified-bootstrap intervals \citep{agarwal2021precipice}. Per-game numbers are means with 95\% bootstrap intervals over seeds. All 82 MinAtar configurations (882 training runs of $10^7$ steps) took about 3 hours on one RTX 4090; Baird runs on a CPU in minutes.
+
+\section{Results}
+
+\subsection{Baird's counterexample}
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\linewidth]{baird.pdf}
+\vspace{-0.6em}
+\caption{Baird's counterexample, learning rate 0.01, median value error over 20 seeds. MSE diverges without LayerNorm. Cross-entropy losses never diverge, but converge slowly; bounded regression saturates at the edge of its range.}
+\label{fig:baird}
+\end{figure}
+
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llcccc}
+\toprule
+Model & Loss & lr $=0.001$ & $0.01$ & $0.03$ & $0.1$\\
+\midrule
+Linear & MSE & div.\ (17/20) & div. & div. & div.\\
+ & MSE, tanh-bounded & 9.8 & 9.9 & 10 & 25\\
+ & Two-Hot & 9.3 & 0.30 & 0.29 & 0.29\\
+ & HL-Gauss & 11 & 1.7 & 0.36 & 0.033\\
+\midrule
+MLP & MSE & div. & div. & div. & div.\\
+ & MSE, tanh-bounded & $2{\times}10^{-5}$ & $9{\times}10^{-4}$ & 10 & 25\\
+ & Two-Hot & 3.3 & 0.17 & 0.050 & 0.022\\
+ & HL-Gauss & 3.6 & 0.033 & 0.020 & 0.006\\
+\midrule
+MLP + LayerNorm & MSE & $9{\times}10^{-4}$ & $4{\times}10^{-5}$ & $3{\times}10^{-6}$ & $4{\times}10^{-7}$\\
+ & MSE, tanh-bounded & $5{\times}10^{-5}$ & 10 & 25 & 40\\
+ & Two-Hot & 5.5 & 0.29 & 0.035 & 0.007\\
+ & HL-Gauss & 7.3 & 0.56 & 0.13 & 0.037\\
+\bottomrule
+\end{tabular}
+\vspace{-0.3em}
+\caption{Baird's counterexample: median final value RMSE after $2{\times}10^5$ updates (20 seeds). ``div.'' = non-finite in all seeds unless a count is given. Initial RMSE is $\approx$15.}
+\label{tab:baird}
+\end{table}
+
+Figure~\ref{fig:baird} and Table~\ref{tab:baird} give three results. First, we reproduce the PQN claim: MSE diverges for the linear model and the MLP at every learning rate, and LayerNorm makes it converge to machine precision. Second, \textbf{Two-Hot and HL-Gauss do not diverge in any of the 480 runs} (3 models $\times$ 4 learning rates $\times$ 20 seeds $\times$ 2 losses), including the linear model, for which LayerNorm is not applicable. Third, this stability has a price: convergence is one to two orders of magnitude slower in the number of updates, barely starts at the smallest learning rate, and for the linear model stops at a non-zero error (a plateau at 0.29 for Two-Hot, i.e.\ a biased fixed point). The bounded-regression control shows that bounded outputs alone are not the explanation: it cannot blow up, but in 9 of 12 settings it is driven into the saturated region of the $\tanh$, where gradients vanish, and stays at errors of 10--40, i.e.\ at the boundary of its range. Cross-entropy on a categorical output avoids this because its gradient with respect to the logits, $p - p^{\text{target}}$, is bounded and does not vanish at the edges of the support.
+
+\subsection{Factorial comparison on MinAtar}
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lllccccc}
+\toprule
+Loss & Norm & Target & Asterix & Breakout & Freeway & SpaceInvaders & IQM (normalised)\\
+\midrule
+MSE & LN & -- & 71.6 {\scriptsize[71.2, 72.0]} & 74.8 {\scriptsize[61.4, 86.2]} & 66.2 {\scriptsize[66.0, 66.5]} & 154.4 {\scriptsize[140, 163]} & 1.01 {\scriptsize[1.00, 1.02]}\\
+Two-Hot & LN & -- & 64.1 {\scriptsize[63.3, 64.8]} & 79.9 {\scriptsize[74.2, 85.5]} & 66.8 {\scriptsize[66.7, 66.9]} & 140.5 {\scriptsize[128, 150]} & 0.97 {\scriptsize[0.96, 0.99]}\\
+HL-Gauss & LN & -- & 70.0 {\scriptsize[69.5, 70.5]} & \textbf{87.2} {\scriptsize[80.7, 92.4]} & 66.8 {\scriptsize[66.6, 67.0]} & 158.5 {\scriptsize[155, 161]} & 1.02 {\scriptsize[1.01, 1.03]}\\
+MSE & LN & yes & 71.4 {\scriptsize[70.8, 71.9]} & 84.8 {\scriptsize[79.3, 89.4]} & 66.4 {\scriptsize[66.3, 66.6]} & \textbf{163.2} {\scriptsize[162, 165]} & \textbf{1.03} {\scriptsize[1.02, 1.03]}\\
+Two-Hot & LN & yes & 61.2 {\scriptsize[60.2, 62.2]} & 74.8 {\scriptsize[70.2, 79.6]} & 65.7 {\scriptsize[65.3, 66.0]} & 145.6 {\scriptsize[131, 155]} & 0.96 {\scriptsize[0.93, 0.98]}\\
+HL-Gauss & LN & yes & 69.2 {\scriptsize[68.7, 69.8]} & 84.8 {\scriptsize[80.2, 88.9]} & 65.6 {\scriptsize[65.3, 65.9]} & 159.4 {\scriptsize[158, 161]} & 1.01 {\scriptsize[1.00, 1.01]}\\
+\midrule
+MSE & -- & -- & 71.1 {\scriptsize[70.7, 71.5]} & 64.0 {\scriptsize[52.6, 74.2]} & 65.9 {\scriptsize[65.7, 66.1]} & 152.2 {\scriptsize[136, 161]} & 1.00 {\scriptsize[0.99, 1.00]}\\
+Two-Hot & -- & -- & 63.9 {\scriptsize[63.2, 64.7]} & 68.3 {\scriptsize[61.1, 75.4]} & 66.9 {\scriptsize[66.9, 67.0]} & 113.3 {\scriptsize[95, 133]} & 0.93 {\scriptsize[0.90, 0.95]}\\
+HL-Gauss & -- & -- & 69.1 {\scriptsize[68.5, 69.7]} & 83.4 {\scriptsize[76.2, 89.0]} & 66.6 {\scriptsize[66.3, 66.8]} & 153.8 {\scriptsize[148, 158]} & 1.00 {\scriptsize[1.00, 1.01]}\\
+MSE & -- & yes & 70.8 {\scriptsize[70.5, 71.1]} & 77.9 {\scriptsize[67.1, 87.6]} & 66.3 {\scriptsize[66.1, 66.5]} & 159.2 {\scriptsize[156, 163]} & 1.00 {\scriptsize[1.00, 1.01]}\\
+Two-Hot & -- & yes & 57.8 {\scriptsize[56.4, 59.0]} & 57.8 {\scriptsize[48.6, 66.2]} & 66.0 {\scriptsize[65.7, 66.4]} & 119.2 {\scriptsize[103, 134]} & 0.86 {\scriptsize[0.83, 0.89]}\\
+HL-Gauss & -- & yes & 69.0 {\scriptsize[68.4, 69.5]} & 76.6 {\scriptsize[66.9, 84.9]} & 66.5 {\scriptsize[66.2, 66.7]} & 155.2 {\scriptsize[153, 158]} & 1.00 {\scriptsize[0.99, 1.00]}\\
+\bottomrule
+\end{tabular}
+\vspace{-0.3em}
+\caption{Final greedy return after $10^7$ steps: mean over 10 seeds with 95\% bootstrap intervals, and IQM of baseline-normalised scores over 4 games $\times$ 10 seeds. First row is the PQN baseline. LN = LayerNorm.}
+\label{tab:factorial}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{learning_curves.pdf}
+\vspace{-1.6em}
+\caption{Greedy evaluation return without target network (mean $\pm$ s.e.m.\ over 10 seeds).}
+\label{fig:curves}
+\end{figure}
+
+\textbf{Reproduction.} The baseline reaches 71.6 / 74.8 / 66.2 / 154.4 on Asterix / Breakout / Freeway / SpaceInvaders, in line with the curves of \citet{gallici2025pqn} (approximately 70 / 70 / 63 / 150, read off their figure).
+
+\textbf{The stabilisers are largely redundant at the tuned learning rate.} Table~\ref{tab:factorial} shows that the fully ``unprotected'' agent (MSE, no normalisation, no target network) has an aggregate score of 1.00 [0.99, 1.00] against 1.01 [1.00, 1.02] for PQN. No run diverged in any of the 48 configurations. The only game with a visible dependence on stabilisers is Breakout, where the unprotected agent scores 64.0 and adding any single stabiliser raises the mean (LayerNorm 74.8, target network 77.9, HL-Gauss 83.4), although the intervals are wide and only for HL-Gauss do they not overlap with the unprotected agent. Adding a second or third stabiliser to HL-Gauss does not help further (87.2 with LayerNorm; 84.8 and 76.6 with a target network): the gains do not add up, which is what redundancy predicts. The one combination that is reliably better than each part is LayerNorm \emph{plus} a target network with MSE (1.03 [1.02, 1.03]), driven by lower variance on Breakout and SpaceInvaders.
+
+\textbf{Target networks do not combine with classification losses.} Within each normalisation setting, adding a target network to a categorical head lowers the probability of improvement over the corresponding MSE agent (HL-Gauss: 0.51 $\to$ 0.18 with LayerNorm, 0.50 $\to$ 0.35 without; Two-Hot: 0.39 $\to$ 0.07 and 0.42 $\to$ 0.12). Stale targets slow learning, and the classification heads already learn more slowly (Section 4.1), so the two costs compound.
+
+\textbf{Two-Hot is worse than MSE.} Two-Hot lowers the aggregate score in all four cells (0.97, 0.96, 0.93, 0.86), with clearly separated intervals on Asterix (64.1 vs.\ 71.6) and, without normalisation, on SpaceInvaders (113 vs.\ 152). Figure~\ref{fig:curves} shows that it is slower from the start on Asterix. HL-Gauss, which differs from Two-Hot only in how the target is spread over bins, matches or exceeds MSE. ``Classification'' is thus not a single intervention.
+
+\subsection{Controlled investigation 1: learning-rate sensitivity}
+\begin{figure}[t]
+\centering
+\begin{minipage}[c]{0.40\linewidth}
+\includegraphics[width=\linewidth]{lr_sweep.pdf}
+\end{minipage}\hfill
+\begin{minipage}[c]{0.57\linewidth}
+\centering\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{llcccc}
+\toprule
+\multicolumn{2}{l}{Breakout return} & $1.25{\times}10^{-4}$ & $5{\times}10^{-4}$ & $2{\times}10^{-3}$ & $8{\times}10^{-3}$\\
+\midrule
+MSE & LN & 36.8 & 84.0 & 91.2 & 53.1\\
+HL-Gauss & LN & 73.1 & 89.5 & 97.2 & 87.2\\
+MSE & -- & 27.3 & 60.8 & 55.1 & 21.7\\
+HL-Gauss & -- & 50.0 & 85.5 & 91.3 & 72.0\\
+\bottomrule
+\end{tabular}
+\end{minipage}
+\vspace{-0.4em}
+\caption{Learning-rate sweep without target network (5 seeds). Left: IQM of normalised return over four games with 95\% intervals. Right: mean return on Breakout, the most sensitive game.}
+\label{fig:lr}
+\end{figure}
+
+If the stabilisers are redundant only because the default configuration is benign, the picture should change when the optimisation is made harder. Figure~\ref{fig:lr} confirms this. At $16\times$ the default learning rate both LayerNorm agents keep an aggregate score of 0.99, the unprotected MSE agent drops to 0.72 [0.64, 0.81], and HL-Gauss without normalisation recovers most of the loss, 0.91 [0.87, 0.94]. So \textbf{LayerNorm is the stronger stabiliser, and HL-Gauss is a partial substitute for it}. On Breakout the two also combine: HL-Gauss with LayerNorm stays at 87 where MSE with LayerNorm falls to 53. At the smallest learning rate the order reverses in aggregate---HL-Gauss without normalisation is the worst agent (0.78)---because it learns too slowly on SpaceInvaders (93 vs.\ 128) and Asterix (54 vs.\ 68). This matches Baird's counterexample, where the cross-entropy losses were the slowest at small step sizes.
+
+\subsection{Controlled investigation 2: what in HL-Gauss matters?}
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{lcccc}
+\toprule
+Variant (bins, $\sigma$/bin width, support) & $\sigma$ (return units) & Breakout & SpaceInvaders & clipped targets\\
+\midrule
+201 bins & 0.12 & 56.8 {\scriptsize[50.5, 63.2]} & 121.0 {\scriptsize[93, 145]} & 0\% / 0\%\\
+$\sigma$ ratio 0.25 & 0.16 & 72.5 {\scriptsize[67.5, 77.6]} & 151.5 {\scriptsize[145, 158]} & 0\% / 0\%\\
+\textbf{default} (51, 0.75, $[-2,30]$) & 0.47 & 90.5 {\scriptsize[84.2, 97.4]} & 156.6 {\scriptsize[144, 165]} & 0\% / 0\%\\
+$\sigma$ ratio 2.0 & 1.25 & 91.1 {\scriptsize[85.2, 99.1]} & 161.8 {\scriptsize[152, 168]} & 0\% / 0\%\\
+support $[-2,120]$ & 1.79 & 86.5 {\scriptsize[79.8, 92.0]} & 162.7 {\scriptsize[160, 165]} & 0\% / 0\%\\
+11 bins & 2.18 & 91.8 {\scriptsize[85.7, 97.6]} & 159.9 {\scriptsize[158, 162]} & 0\% / 0\%\\
+\midrule
+support $[-2,7.5]$ & 0.14 & 73.6 {\scriptsize[64.4, 82.1]} & 141.0 {\scriptsize[131, 147]} & 6\% / 35\%\\
+\bottomrule
+\end{tabular}
+\vspace{-0.3em}
+\caption{HL-Gauss design ablation with LayerNorm and no target network (5 seeds, mean and 95\% interval), sorted by the smoothing width expressed in return units. Last column: fraction of targets outside the support at the end of training (Breakout / SpaceInvaders).}
+\label{tab:design}
+\end{table}
+
+Table~\ref{tab:design} varies the number of bins, the smoothing ratio and the support. Sorted by the absolute smoothing width $\sigma$, the rows tell one story: performance is flat for $\sigma$ between 0.47 and 2.2 return units, regardless of whether that width comes from few bins, a large ratio or a wide support, and degrades as $\sigma$ shrinks (72.5 on Breakout at $\sigma{=}0.16$; 56.8 and 121 at $\sigma{=}0.12$). Two-Hot is the limit of no smoothing, and its weakness in Table~\ref{tab:factorial} fits the same trend. More bins are therefore harmful when the ratio is held fixed, and 11 bins are sufficient. \textbf{Failure case:} a support that is too narrow ($v_{\max}{=}7.5$) clips 35\% of the targets on SpaceInvaders and lowers the return on both games; the agent cannot represent the returns it attains. A support four times too wide is harmless.
+
+\subsection{Diagnostics}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{diagnostics.pdf}
+\vspace{-1.6em}
+\caption{Training diagnostics without target network, averaged over games and 10 seeds. Value bias is $\max_a Q(s_0,a)$ minus the discounted return actually obtained by the greedy policy.}
+\label{fig:diag}
+\end{figure}
+
+Figure~\ref{fig:diag} helps explain the redundancy. \emph{Value bias}: no configuration develops the large over-estimation that target networks were designed to prevent; late in training the bias is within $\pm0.4$ for all agents, while the largest targets are between 3 and 17 depending on the game. With short on-policy rollouts and no replay buffer, the PQN data distribution is close to the current policy, which removes much of the off-policy pressure of the deadly triad. \emph{Representation}: classification losses change the representation much more than they change the return. They raise the effective feature rank (about 100 vs.\ 83 of 128 with LayerNorm; 85--93 vs.\ 66 without) and reduce the fraction of dormant units (6\% vs.\ 26\% with LayerNorm; 16--24\% vs.\ 43\% without). In this respect a categorical head substitutes for LayerNorm. But Two-Hot has the ``healthiest'' representation and the worst return, so these metrics are not sufficient predictors of performance at this scale. \emph{Gradients}: HL-Gauss has the smallest gradient norms and Two-Hot with LayerNorm the largest, consistent with smoothing reducing the variance of the cross-entropy gradient.
+
+\section{Discussion and limitations}
+\textbf{Answer to the research question.} The three stabilisers are redundant in the benign regime and ordered in the hard regime. On MinAtar with PQN's defaults none of them is needed; when the step size is increased, LayerNorm is sufficient, HL-Gauss recovers most but not all of the loss, and on Baird's counterexample both prevent divergence but only LayerNorm converges quickly and exactly. Classification and target networks do not combine, and the useful part of ``classification'' is the smoothing of the target distribution: Two-Hot, bounded regression and narrow HL-Gauss all fail in different ways. We did not expect the Two-Hot result, given its use in prior systems; it suggests that the comparison in \citet{farebrother2024stop} transfers to on-policy-style Q-learning, and that reported failures of categorical losses may depend strongly on this one design choice.
+
+\textbf{Failure cases.} (i) Two-Hot under-performs MSE in aggregate in every cell of the factorial. (ii) HL-Gauss needs a suitable support and smoothing width: too narrow a support or too many bins costs 10--40\% of the return. (iii) Classification heads learn slowly at small learning rates, on Baird and on MinAtar. (iv) HL-Gauss is slightly below MSE on Asterix in every cell (69--70 vs.\ 71--72), a small but consistent cost.
+
+\textbf{Limitations.} MinAtar is small, and Asterix and Freeway are near saturation, which compresses aggregate differences; the informative effects come mainly from Breakout and SpaceInvaders. We use one architecture, one algorithm, one target-update period and one support for all games, and 5--10 seeds. PQN's on-policy sampling is a favourable setting for stability, so the redundancy we observe should not be extrapolated to replay-based off-policy agents, where target networks matter more. The classification heads have 15--24\% more parameters. Baird's counterexample uses expected updates and says nothing about sampling noise. Finally, our claim that these combinations have not been studied rests on a targeted but not exhaustive literature search.
+
+\textbf{Future work.} The natural next steps are the same factorial with a replay buffer (a stronger deadly triad), on Atari-scale tasks, and a per-game adaptive support.
+
+\section*{Team contributions}
+\textbf{Member One}: TODO. \quad \textbf{Member Two}: TODO. \quad \textbf{Member Three}: TODO.
+
+\section*{Acknowledgements}
+Our implementation follows the algorithm and hyperparameters of the official PQN code (\url{https://github.com/mttga/purejaxql}, Apache-2.0); environments are from gymnax. An LLM coding assistant (Claude) was used to help write code and draft text; all experiments were run and all results were checked by the authors.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+\end{document}

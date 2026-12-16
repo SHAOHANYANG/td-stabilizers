@@ -1,0 +1,9 @@
+# Learning-rate sensitivity of each loss with and without LayerNorm.
+# The four learning rates are trained jointly with five seeds each.
+name: lr_sweep
+seeds: {start: 0, count: 5}
+lrs: [1.25e-4, 5.0e-4, 2.0e-3, 8.0e-3]
+grid:
+  env_name: [Asterix-MinAtar, Breakout-MinAtar, Freeway-MinAtar, SpaceInvaders-MinAtar]
+  loss: [mse, hl_gauss]
+  norm: [layer_norm, none]

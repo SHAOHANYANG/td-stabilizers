@@ -1,0 +1,15 @@
+# Design choices of the categorical head: resolution, smoothing and support.
+name: hl_gauss_design
+seeds: {start: 200, count: 5}
+lrs: [5.0e-4]
+base: {loss: hl_gauss, norm: layer_norm}
+grid:
+  env_name: [Breakout-MinAtar, SpaceInvaders-MinAtar]
+variants:
+  - {num_bins: 11}
+  - {num_bins: 51}
+  - {num_bins: 201}
+  - {sigma_ratio: 0.25}
+  - {sigma_ratio: 2.0}
+  - {v_max: 7.5}
+  - {v_max: 120.0}

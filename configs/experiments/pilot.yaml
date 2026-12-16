@@ -1,0 +1,9 @@
+# Reproduces the PQN baseline and records the range of TD targets, which is
+# used to choose the support of the categorical value heads.
+name: pilot
+seeds: {start: 0, count: 3}
+lrs: [5.0e-4]
+grid:
+  env_name: [Asterix-MinAtar, Breakout-MinAtar, Freeway-MinAtar, SpaceInvaders-MinAtar]
+variants:
+  - {loss: mse, norm: layer_norm}

@@ -1,0 +1,11 @@
+# Main experiment: value loss x normalisation x target network, at the
+# published PQN hyperparameters. Evaluation seeds are disjoint from the
+# seeds used in the pilot and in the learning-rate sweep.
+name: factorial
+seeds: {start: 100, count: 10}
+lrs: [5.0e-4]
+grid:
+  env_name: [Asterix-MinAtar, Breakout-MinAtar, Freeway-MinAtar, SpaceInvaders-MinAtar]
+  loss: [mse, two_hot, hl_gauss]
+  norm: [layer_norm, none]
+  target_update_interval: [0, 10]

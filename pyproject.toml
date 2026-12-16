@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tdstab"
+version = "0.1.0"
+description = "Are normalisation, target networks and classification losses redundant stabilisers of TD learning?"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+dependencies = [
+    "jax==0.4.38",
+    "jaxlib==0.4.38",
+    "flax==0.10.2",
+    "optax==0.2.4",
+    "chex==0.1.88",
+    "gymnax==0.0.6",
+    "six",
+    "numpy>=1.26,<2.3",
+    "scipy",
+    "pyyaml",
+    "matplotlib>=3.8",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning", "ignore::UserWarning"]
+
+[tool.ruff]
+line-length = 110

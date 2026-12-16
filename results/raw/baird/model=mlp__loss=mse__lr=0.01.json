@@ -1,0 +1,14 @@
+{
+  "model": "mlp",
+  "loss": "mse",
+  "hidden_dim": 16,
+  "num_bins": 51,
+  "v_min": -10.0,
+  "v_max": 40.0,
+  "sigma_ratio": 0.75,
+  "initial_value": 15.0,
+  "gamma": 0.99,
+  "lr": 0.01,
+  "num_steps": 200000,
+  "log_every": 100
+}
