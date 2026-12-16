@@ -40,10 +40,11 @@ All tables, with confidence intervals, are in [results/tables](results/tables).
 
 ## Installation
 
-Python 3.10+ is required.
+Python 3.10+ is required (tested with 3.11 on Linux/CUDA 12 and 3.13 on Windows/CPU).
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
+git clone https://github.com/SHAOHANYANG/td-stabilizers.git && cd td-stabilizers
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
 # GPU (Linux, CUDA 12): replace the CPU build of JAX
 pip install "jax[cuda12]==0.4.38"
@@ -110,6 +111,23 @@ comparison (100-109).
 
 **Compute.** All MinAtar experiments (882 training runs) took about 3 hours on a single RTX 4090
 with three worker processes; Baird's counterexample runs on a laptop CPU.
+
+## Extending
+
+- **New experiment.** Add a YAML file to `configs/experiments/`: `base` sets shared overrides of
+  `Config`, `grid` is expanded as a Cartesian product, `variants` lists one-off overrides, and
+  `seeds` / `lrs` are vectorised inside a single compiled run. Results go to
+  `results/raw/<name>/`, one `.npz` + `.json` per configuration, and are loaded with
+  `tdstab.analysis.load_experiment_results`.
+- **New loss.** Add a branch to `make_value_head` in `src/tdstab/losses.py` returning a `ValueHead`
+  (number of outputs per action, a decoder to scalar values, and a loss), and add its name to
+  `Config`'s validation and to `tests/test_training.py`.
+- **New figure or table.** Add a function to `scripts/make_figures.py`; colours and labels live in
+  `src/tdstab/plotting.py`.
+- **Report.** `cd report && latexmk -pdf main.tex`; figures are read from `figures/`.
+
+Runs are deterministic for a given seed on a given device; numbers can differ in the last digits
+between CPU and GPU or across JAX versions.
 
 ## Repository layout
 
