@@ -57,19 +57,21 @@ Raw results of every run are committed under `results/raw`, so the figures and t
 rebuilt without any training:
 
 ```bash
+python scripts/validate_results.py   # read-only integrity audit of the full reference results
 python scripts/make_figures.py
 ```
 
-To rerun the experiments (existing result files are skipped; pass `--overwrite` to recompute):
+To run the experiments (only complete, configuration-matching MinAtar results are skipped;
+use a new output directory or explicitly pass `--overwrite` to recompute):
 
 ```bash
-python scripts/run_baird.py                                    # CPU, about 10 minutes
-python scripts/run_experiment.py configs/experiments/pilot.yaml
-python scripts/run_experiment.py configs/experiments/factorial.yaml
-python scripts/run_experiment.py configs/experiments/lr_sweep.yaml
-python scripts/run_experiment.py configs/experiments/hl_gauss_design.yaml
-# or everything, split over three parallel workers on one GPU
-bash scripts/run_all.sh
+python scripts/run_baird.py --output-dir results/reproduced/baird  # CPU, about 10 minutes
+python scripts/run_experiment.py configs/experiments/pilot.yaml --output-dir results/reproduced
+python scripts/run_experiment.py configs/experiments/factorial.yaml --output-dir results/reproduced
+python scripts/run_experiment.py configs/experiments/lr_sweep.yaml --output-dir results/reproduced
+python scripts/run_experiment.py configs/experiments/hl_gauss_design.yaml --output-dir results/reproduced
+# or all MinAtar experiments, split over three parallel workers on one GPU
+OUTPUT_DIR=results/reproduced bash scripts/run_all.sh
 ```
 
 `--shard I/N` splits an experiment over several processes and `--total-timesteps` /
@@ -78,6 +80,29 @@ bash scripts/run_all.sh
 ```bash
 python scripts/run_experiment.py configs/experiments/pilot.yaml --total-timesteps 1000000 --num-seeds 2
 ```
+
+For a much smaller CPU end-to-end check (two losses, two seeds, 4096 configured steps each):
+
+```bash
+python scripts/run_experiment.py configs/smoke.yaml --output-dir results/smoke
+```
+
+Smoke overrides use `results/smoke` by default and cannot write to `results/raw`. Existing
+result pairs are checked against the requested configuration, seeds, learning rates and expected
+metric shapes. Missing, malformed or mismatched files stop with an error rather than silently
+skipping training. New MinAtar results include a SHA-256 checksum; legacy results are checked
+without requiring a checksum. The offline validator also checks all Baird result pairs and
+reports non-finite runs separately because divergence is part of the experiment.
+
+Use separate output directories for different experiment overrides. To check and rebuild a complete
+reproduced set without overwriting the reference artifacts:
+
+```bash
+python scripts/validate_results.py --results results/reproduced
+python scripts/make_figures.py --results results/reproduced --figures results/reproduced/figures --tables results/reproduced/tables
+```
+
+See [the validation notes](docs/validation.md) for the audit results and limitations.
 
 ## Experiments
 
@@ -149,7 +174,8 @@ evaluation returns and diagnostics (value estimates, feature rank, dormant units
 
 The algorithm and hyperparameters follow the official PQN implementation,
 [purejaxql](https://github.com/mttga/purejaxql) (Apache-2.0). HL-Gauss follows Farebrother et al.
-(2024). An LLM coding assistant was used during development.
+(2024). LLM coding assistants were used during development; ChatGPT assisted with the result-integrity checks,
+reproducibility audit and reliability regression tests.
 
 ## License
 

@@ -1,0 +1,7 @@
+name: tiny_validation
+seeds: {start: 0, count: 2}
+lrs: [5.0e-4]
+base: {total_timesteps: 4096, num_envs: 8, num_steps: 8, num_minibatches: 4, num_evals: 2, logs_per_eval: 2, eval_num_envs: 4}
+grid:
+  env_name: [Breakout-MinAtar]
+  loss: [mse, hl_gauss]
