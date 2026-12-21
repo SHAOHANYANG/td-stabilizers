@@ -23,19 +23,18 @@ shape [num_lrs, num_seeds, time].
 from __future__ import annotations
 
 import itertools
-import json
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import jax
-import jax.numpy as jnp
 import numpy as np
 import yaml
 
 from tdstab.config import Config
-from tdstab.pqn import make_train, num_parameters
+from tdstab.result_integrity import (
+    ResultIntegrityError, check_metrics, check_pair, minatar_shapes, write_pair,
+)
 
 
 @dataclass(frozen=True)
@@ -95,6 +94,11 @@ def load_experiment(path: str | Path) -> Experiment:
 
 def execute(config: Config, seeds: list[int], lrs: list[float]) -> tuple[dict[str, np.ndarray], float]:
     """Train ``len(lrs) * len(seeds)`` agents in one compiled call."""
+    import jax
+    import jax.numpy as jnp
+
+    from tdstab.pqn import make_train
+
     train = jax.jit(jax.vmap(jax.vmap(make_train(config), in_axes=(0, None)), in_axes=(None, 0)))
     keys = jnp.stack([jax.random.PRNGKey(seed) for seed in seeds])
     start = time.time()
@@ -103,13 +107,32 @@ def execute(config: Config, seeds: list[int], lrs: list[float]) -> tuple[dict[st
     return {k: np.asarray(v, np.float32) for k, v in metrics.items()}, elapsed
 
 
+def parameter_count(config: Config) -> int:
+    from tdstab.pqn import num_parameters
+
+    return num_parameters(config)
+
+
+def run_metadata(experiment: Experiment, run: Run) -> dict:
+    """Metadata fields that uniquely describe the requested training run."""
+    return {
+        "experiment": experiment.name,
+        "run": run.name,
+        "overrides": run.overrides,
+        "config": run.config.to_dict(),
+        "seeds": experiment.seeds,
+        "lrs": experiment.lrs,
+        "env_steps": run.config.num_updates * run.config.batch_size,
+    }
+
+
 def run_experiment(
     experiment: Experiment,
     output_dir: str | Path,
     shard: tuple[int, int] = (0, 1),
     overwrite: bool = False,
 ) -> None:
-    """Run all (or one shard of) the runs of an experiment, skipping finished ones."""
+    """Resume only complete, configuration-matching results."""
     out = Path(output_dir) / experiment.name
     out.mkdir(parents=True, exist_ok=True)
     index, count = shard
@@ -117,24 +140,26 @@ def run_experiment(
 
     for position, run in enumerate(pending, start=1):
         target = out / f"{run.name}.npz"
-        if target.exists() and not overwrite:
+        expected = run_metadata(experiment, run)
+        shapes = minatar_shapes(run.config, experiment.seeds, experiment.lrs)
+        if not overwrite and (target.exists() or target.with_suffix(".json").exists()):
+            try:
+                check_pair(target, expected, shapes)
+            except ResultIntegrityError as exc:
+                raise ResultIntegrityError(
+                    f"{target}: {exc}. Use a separate --output-dir or explicitly --overwrite."
+                ) from exc
+            print(f"[{experiment.name} {position}/{len(pending)}] {run.name}: verified cache, skipping",
+                  flush=True)
             continue
         metrics, elapsed = execute(run.config, experiment.seeds, experiment.lrs)
+        check_metrics(metrics, shapes, "eval_return", final_window=2)
         meta = {
-            "experiment": experiment.name,
-            "run": run.name,
-            "overrides": run.overrides,
-            "config": run.config.to_dict(),
-            "seeds": experiment.seeds,
-            "lrs": experiment.lrs,
-            "num_parameters": num_parameters(run.config),
+            **expected,
+            "num_parameters": parameter_count(run.config),
             "wall_clock_seconds": round(elapsed, 1),
-            "env_steps": run.config.num_updates * run.config.batch_size,
         }
-        tmp = out / f"{run.name}.tmp.npz"
-        np.savez_compressed(tmp, **metrics)
-        tmp.replace(target)
-        (out / f"{run.name}.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        write_pair(target, metrics, meta)
         final = np.nanmean(metrics["eval_return"][..., -1])
         print(
             f"[{experiment.name} {position}/{len(pending)}] {run.name}: "

@@ -11,3 +11,7 @@ report/*.log
 report/*.out
 report/*.fls
 report/*.fdb_latexmk
+
+results/smoke/
+results/reproduced/
+**/.staging-*/
